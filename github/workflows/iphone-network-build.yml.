@@ -1,0 +1,60 @@
+name: iPhone Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Runner (`macos-latest` for cloud simulator, `self-hosted` for your Mac + paired iPhone)
+        required: false
+        default: macos-latest
+        type: choice
+        options:
+          - macos-latest
+          - self-hosted
+      action:
+        description: xcodebuild action (`build` or `test`)
+        required: false
+        default: test
+        type: choice
+        options:
+          - test
+          - build
+      device:
+        description: Physical device selector (`network`, `any`, name, or UDID; defaults to `network` on self-hosted or simulator on macos-latest)
+        required: false
+      platform:
+        description: Target Apple platform
+        required: false
+        default: iOS
+      working-directory:
+        description: Directory containing the Xcode project, workspace, or Package.swift
+        required: false
+        default: fixtures/iOS
+      scheme:
+        description: Optional Xcode scheme
+        required: false
+      workspace:
+        description: Optional Xcode workspace
+        required: false
+      destination:
+        description: Optional explicit xcodebuild -destination override
+        required: false
+
+jobs:
+  build:
+    runs-on: ${{ fromJSON(inputs.runner == 'self-hosted' && '["self-hosted", "macOS"]' || '"macos-latest"') }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./
+        with:
+          platform: ${{ inputs.platform }}
+          device: ${{ inputs.device || (inputs.runner == 'self-hosted' && 'network' || '') }}
+          destination: ${{ inputs.destination }}
+          action: ${{ inputs.action }}
+          scheme: ${{ inputs.scheme }}
+          workspace: ${{ inputs.workspace }}
+          working-directory: ${{ inputs.working-directory }}
+          upload-logs: always
+          authentication-key-base64: ${{ secrets.APP_STORE_CONNECT_KEY_BASE64 }}
+          authentication-key-id: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          authentication-key-issuer-id: ${{ secrets.APP_STORE_CONNECT_KEY_ISSUER_ID }}
