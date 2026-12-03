@@ -3,7 +3,8 @@
     "build": "tsc",
     "format": "eslint . --fix && prettier --write .",
     "lint": "eslint . && prettier --check .",
-    "prepare": "npm run lint && ncc build src/index.ts --minify --source-map"
+    "prepare": "npm run lint && ncc build src/index.ts --minify --source-map",
+    "test": "rm -rf lib && tsc --outDir lib && node --test lib/test/*.test.js; status=$?; rm -rf lib; exit $status"
   },
   "dependencies": {
     "@actions/artifact": "^2.0.0",
