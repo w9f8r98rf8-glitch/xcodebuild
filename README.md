@@ -166,6 +166,40 @@ If you don’t we try to figure it out for you; this sometimes fails.
 Ideally if there is only one scheme you wouldn’t need to specify it,
 if you think we could have figured it out but didn’t please open a ticket.
 
+## Physical & Networked Devices
+
+On a self-hosted macOS runner, you can target physical iPhones (or other Apple
+devices) connected over USB or your local network instead of a simulator using
+the `device` or `destination` inputs:
+
+```yaml
+jobs:
+  test-on-iphone:
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v5
+      - uses: mxcl/xcodebuild@v3
+        with:
+          platform: iOS
+          device: network # or `any`, a device name (`My iPhone`), or a UDID
+```
+
+- `device: network` selects a paired physical device reachable over the local
+  network (`localNetwork` transport via `xcrun devicectl`, requires Xcode 15+).
+- `device: any` selects the best matching paired physical device (preferring
+  connected/wired devices, or falling back to `localNetwork`).
+- `device: <name or UDID>` selects a specific paired physical device by name,
+  UDID, or CoreDevice identifier.
+- `destination: <specifier>` passes an explicit `-destination` string straight
+  to `xcodebuild` (for example `platform=iOS,id=00008110-001A2B3C4D5E001E`).
+
+Prerequisites for network-connected iPhones:
+
+1. Connect the iPhone and Mac to the same local network (Wi-Fi / LAN), with
+   **Developer Mode** enabled on the iPhone (**Settings > Privacy & Security > Developer Mode**).
+2. Pair the iPhone with the runner Mac once (via **Xcode > Window > Devices and Simulators** with **Connect via network** enabled, or `xcrun devicectl manage pair --device <UDID>`).
+3. Configure code signing (e.g., via `authentication-key-base64` or `code-sign-certificate` + `mobile-provisioning-profiles-base64`).
+
 ## Available Xcodes
 
 GitHub’s images have a **limited selection** of Xcodes.

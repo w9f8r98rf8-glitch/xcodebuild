@@ -23,6 +23,22 @@ inputs:
       A semantic version range, eg. ^15, ~16.1 or 17.4.1
       Leave unset for the latest available on the runner.
     required: false
+  device:
+    description: |
+      Target a physical device (wired or on the local network) instead of a
+      simulator. Specify a device name or UDID/identifier, `any` to select the
+      best matching paired device, or `network` to select a paired device
+      available over the local network (`localNetwork` transport).
+      Requires Xcode 15 or later for `devicectl` discovery (including `network`
+      selection).
+    required: false
+  destination:
+    description: |
+      An explicit `xcodebuild -destination` specifier, e.g.
+      `platform=iOS,id=00008110-001A2B3C4D5E001E` or
+      `platform=iOS,name=My iPhone`. Overrides automatic simulator and physical
+      device selection.
+    required: false
   arch:
     description: |
       Either `arm64` `x86_64 `i386`

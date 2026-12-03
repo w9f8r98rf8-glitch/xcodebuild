@@ -35,6 +35,8 @@ async function main() {
   const swiftPM = fs.existsSync('Package.swift')
   const platform = getPlatformInput('platform')
   const platformVersion = getRangeInput('platform-version')
+  const device = core.getInput('device') || undefined
+  const explicitDestination = core.getInput('destination') || undefined
   const arch = getArchInput('arch')
   const selected = await xcselect(
     getRangeInput('xcode'),
@@ -43,7 +45,13 @@ async function main() {
   const action = getAction(selected, platform)
   const configuration = getConfiguration()
   const warningsAsErrors = core.getBooleanInput('warnings-as-errors')
-  const destination = await getDestination(selected, platform, platformVersion)
+  const destination = await getDestination(
+    selected,
+    platform,
+    platformVersion,
+    device,
+    explicitDestination
+  )
   const identity = getIdentity(core.getInput('code-sign-identity'), platform)
   const currentVerbosity = verbosity()
   const workspace = core.getInput('workspace')

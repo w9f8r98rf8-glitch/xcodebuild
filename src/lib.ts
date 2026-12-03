@@ -4,6 +4,7 @@ import { spawnSync } from 'child_process'
 import type { SpawnSyncOptions } from 'child_process'
 import * as path from 'path'
 import * as fs from 'fs'
+import * as os from 'os'
 import semver, { Range } from 'semver'
 import type { SemVer } from 'semver'
 
@@ -361,11 +362,299 @@ export function actionIsTestable(action?: string): boolean {
   return action == 'test' || action == 'build-for-testing'
 }
 
+export interface PhysicalDevice {
+  id: string
+  coreDeviceId?: string
+  name?: string
+  platform: Platform
+  version?: SemVer
+  transport?: string
+  tunnelState?: string
+}
+
+interface DevicectlHardwareProperties {
+  platform?: string
+  reality?: string
+  udid?: string
+}
+
+interface DevicectlDeviceProperties {
+  name?: string
+  osVersionNumber?: string
+  osVersion?: {
+    operatingSystemVersion?: string
+  }
+}
+
+interface DevicectlConnectionProperties {
+  pairingState?: string
+  transportType?: string
+  tunnelState?: string
+}
+
+interface DevicectlDevice {
+  identifier?: string
+  hardwareProperties?: DevicectlHardwareProperties
+  deviceProperties?: DevicectlDeviceProperties
+  connectionProperties?: DevicectlConnectionProperties
+  properties?: {
+    hardware?: DevicectlHardwareProperties
+    device?: DevicectlDeviceProperties
+    connection?: DevicectlConnectionProperties
+  }
+}
+
+export interface DevicectlOutput {
+  result?: {
+    devices?: DevicectlDevice[]
+  }
+}
+
+const devicePlatforms = new Set<Platform>([
+  'iOS',
+  'tvOS',
+  'watchOS',
+  'visionOS',
+])
+
+const validPlatforms = new Set<Platform>([
+  'iOS',
+  'tvOS',
+  'watchOS',
+  'visionOS',
+  'macOS',
+  'mac-catalyst',
+])
+
+function normalizeDevicePlatform(raw?: string): Platform | undefined {
+  if (!raw) return undefined
+  if (raw === 'xrOS') return 'visionOS'
+  if (devicePlatforms.has(raw as Platform)) return raw as Platform
+  return undefined
+}
+
+/**
+ * Parses `xcrun devicectl list devices --json-output` JSON into usable physical devices.
+ */
+export function parseDevicectlDevices(
+  output: DevicectlOutput
+): PhysicalDevice[] {
+  const devices: PhysicalDevice[] = []
+  for (const entry of output.result?.devices ?? []) {
+    const hw = entry.properties?.hardware ?? entry.hardwareProperties
+    const dev = entry.properties?.device ?? entry.deviceProperties
+    const conn = entry.properties?.connection ?? entry.connectionProperties
+
+    if (hw?.reality && hw.reality !== 'physical') continue
+    if (conn?.pairingState && conn.pairingState !== 'paired') continue
+    if (conn?.tunnelState === 'unavailable') continue
+    if (conn?.transportType === 'sameMachine') continue
+
+    const platform = normalizeDevicePlatform(hw?.platform)
+    if (!platform) continue
+
+    const id = hw?.udid || entry.identifier
+    if (!id) continue
+
+    const rawVersion =
+      dev?.osVersionNumber ?? dev?.osVersion?.operatingSystemVersion
+    const version = rawVersion
+      ? semver.coerce(rawVersion) ?? undefined
+      : undefined
+
+    devices.push({
+      id,
+      coreDeviceId: entry.identifier,
+      name: dev?.name,
+      platform,
+      version,
+      transport: conn?.transportType,
+      tunnelState: conn?.tunnelState,
+    })
+  }
+  return devices
+}
+
+/**
+ * Parses `xcrun xctrace list devices` output for physical devices on Xcode < 15.
+ */
+export function parseXctraceDevices(
+  output: string,
+  platform: Platform = 'iOS'
+): PhysicalDevice[] {
+  const devices: PhysicalDevice[] = []
+  let inDevicesSection = false
+
+  for (const rawLine of output.split('\n')) {
+    const line = rawLine.trim()
+    if (!line) continue
+    if (line.startsWith('==') && line.endsWith('==')) {
+      inDevicesSection = line === '== Devices =='
+      continue
+    }
+    if (!inDevicesSection) continue
+
+    const match = line.match(/^(.+?)\s+\(([^)]+)\)\s+\(([^)]+)\)$/)
+    if (!match) continue
+
+    const [, name, rawVersion, id] = match
+    const version = semver.coerce(rawVersion) ?? undefined
+    devices.push({
+      id,
+      name,
+      platform,
+      version,
+    })
+  }
+
+  return devices
+}
+
+/**
+ * Selects the best matching physical device for the requested target criteria.
+ */
+export function selectPhysicalDevice(
+  devices: PhysicalDevice[],
+  options: {
+    device: string
+    platform?: Platform
+    platformVersion?: Range
+  }
+): PhysicalDevice | undefined {
+  const { device, platform, platformVersion } = options
+  const isNetworkOnly = device === 'network'
+  const isAny = device === 'any' || isNetworkOnly
+
+  let candidates = devices.filter((d) => {
+    if (platform && d.platform !== platform) return false
+    if (platformVersion && (!d.version || !platformVersion.test(d.version))) {
+      return false
+    }
+    if (isNetworkOnly && d.transport !== 'localNetwork') return false
+    return true
+  })
+
+  if (!isAny) {
+    const needle = device.toLowerCase()
+    const exactOrId = candidates.filter(
+      (d) =>
+        d.id.toLowerCase() === needle ||
+        d.coreDeviceId?.toLowerCase() === needle ||
+        d.name === device
+    )
+    candidates =
+      exactOrId.length > 0
+        ? exactOrId
+        : candidates.filter((d) => d.name?.toLowerCase() === needle)
+  }
+
+  if (candidates.length === 0) return undefined
+
+  candidates.sort((a, b) => {
+    if (!platform && isAny) {
+      const aIsIOS = a.platform === 'iOS' ? 1 : 0
+      const bIsIOS = b.platform === 'iOS' ? 1 : 0
+      if (aIsIOS !== bIsIOS) return bIsIOS - aIsIOS
+    }
+
+    const aConnected = a.tunnelState === 'connected' ? 1 : 0
+    const bConnected = b.tunnelState === 'connected' ? 1 : 0
+    if (aConnected !== bConnected) return bConnected - aConnected
+
+    if (!isNetworkOnly) {
+      const aWired = a.transport === 'wired' ? 1 : 0
+      const bWired = b.transport === 'wired' ? 1 : 0
+      if (aWired !== bWired) return bWired - aWired
+    }
+
+    if (a.version && b.version) {
+      return semver.compare(b.version, a.version)
+    }
+    if (a.version || b.version) return b.version ? 1 : -1
+
+    return 0
+  })
+
+  return candidates[0]
+}
+
+async function listPhysicalDevices(
+  xcodeVersion: SemVer,
+  device: string,
+  platform?: Platform
+): Promise<PhysicalDevice[]> {
+  if (semver.lt(xcodeVersion, '15.0.0')) {
+    if (device === 'network') {
+      throw new Error(
+        '`device: network` requires Xcode 15 or later (`xcrun devicectl`)'
+      )
+    }
+    const out = await exec('xcrun', ['xctrace', 'list', 'devices'])
+    return parseXctraceDevices(out, platform)
+  }
+
+  const tmpDir = process.env.RUNNER_TEMP || os.tmpdir()
+  const jsonPath = path.join(
+    tmpDir,
+    `devicectl-${process.pid}-${Date.now()}.json`
+  )
+  try {
+    await exec('xcrun', [
+      'devicectl',
+      'list',
+      'devices',
+      '--json-output',
+      jsonPath,
+    ])
+    const raw = fs.readFileSync(jsonPath, 'utf8')
+    return parseDevicectlDevices(parseJSON<DevicectlOutput>(raw))
+  } finally {
+    fs.rmSync(jsonPath, { force: true })
+  }
+}
+
 export async function getDestination(
   xcodeVersion: SemVer,
   platform?: Platform,
-  platformVersion?: Range
+  platformVersion?: Range,
+  device?: string,
+  explicitDestination?: string
 ): Promise<string[]> {
+  if (platform && !validPlatforms.has(platform)) {
+    throw new Error(`Invalid platform: ${platform}`)
+  }
+
+  if (explicitDestination) {
+    core.info(`Using destination: ${explicitDestination}`)
+    return ['-destination', explicitDestination]
+  }
+
+  if (device) {
+    if (platform === 'macOS' || platform === 'mac-catalyst') {
+      throw new Error(
+        `\`device\` input is not supported for platform: ${platform}`
+      )
+    }
+    const devices = await listPhysicalDevices(xcodeVersion, device, platform)
+    const dest = selectPhysicalDevice(devices, {
+      device,
+      platform,
+      platformVersion,
+    })
+    if (!dest) {
+      throw new Error(
+        `Physical device not found (device: ${device}, platform: ${
+          platform ?? 'any'
+        }, version: ${platformVersion ?? 'any'})`
+      )
+    }
+    const details = [dest.platform, dest.version?.toString(), dest.transport]
+      .filter(Boolean)
+      .join(', ')
+    core.info(`Selected physical device: ${dest.name ?? dest.id} (${details})`)
+    return ['-destination', `platform=${dest.platform},id=${dest.id}`]
+  }
+
   switch (platform) {
     case 'iOS':
     case 'tvOS':
